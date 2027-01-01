@@ -122,7 +122,6 @@ class IntentModel:
         order = rng.permutation(len(texts))
         n_val = max(len(self.classes), int(0.18 * len(texts)))
         val_idx, tr_idx = order[:n_val], order[n_val:]
-        Xtr = vectorize_many([texts[i] for i in tr_idx])
         Ytr = np.zeros((len(tr_idx), len(self.classes)), np.float32)
         Ytr[np.arange(len(tr_idx)), np.array([labels[i] for i in tr_idx])] = 1.0
         Xva = vectorize_many([texts[i] for i in val_idx])

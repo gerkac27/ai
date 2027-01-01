@@ -10,7 +10,6 @@ import json
 import math
 import os
 import pickle
-import random
 import re
 import time
 from collections import Counter
@@ -320,7 +319,6 @@ class KnowledgeBase:
     def _add_corpus(self, path: str, limit: int) -> None:
         text = open(path, encoding="utf-8").read()
         chunks = re.split(r"(?<=[.!?])\s+", text)
-        rng = random.Random(11)
         picked = 0
         step = max(1, len(chunks) // (limit * 2))
         for i in range(0, len(chunks), step):

@@ -236,7 +236,8 @@ class GPT:
     # ------------------------------------------------------------- генерация
     def generate(self, idx: np.ndarray, max_new: int = 120, temperature: float = 0.85,
                  top_k: int = 40, top_p: float = 0.95, repetition: float = 1.15,
-                 rng: np.random.Generator | None = None, stop: list[int] | None = None):
+                 rng: np.random.Generator | None = None, stop: list[int] | None = None,
+                 banned: np.ndarray | None = None):
         """Достраивает последовательность, отдавая по одному токену (генератор)."""
         rng = rng or np.random.default_rng()
         seq = list(idx)
@@ -245,6 +246,8 @@ class GPT:
             ctx_ids = np.array(seq[-self.ctx:], dtype=np.int32)[None, :]
             _, logits, _ = self.forward(ctx_ids)
             logit = logits[0, -1].astype(np.float64) / max(temperature, 1e-6)
+            if banned is not None and banned.size:
+                logit[banned] = -np.inf
 
             if repetition and repetition != 1.0 and len(seq) >= 8:
                 recent = [t for t in seq[-24:]]

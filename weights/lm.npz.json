@@ -1,9 +1,6 @@
 {
- "steps": 800,
- "best_val": 5.556950526001553,
- "dtype": "float32",
- "trained_on": "data/corpus.txt",
- "corpus_tokens": 1803438,
+ "steps": 8200,
+ "best_val": 4.264370176220534,
  "vocab_size": 3000,
  "d_model": 160,
  "n_layers": 4,

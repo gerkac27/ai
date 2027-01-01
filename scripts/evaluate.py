@@ -6,7 +6,6 @@
 """
 from __future__ import annotations
 
-import json
 import math
 import os
 import random
@@ -64,7 +63,7 @@ def main() -> int:
                 loss, _, _ = lm.forward(x, y)
                 losses.append(loss)
             mean = float(np.mean(losses))
-            print(f"\nОтложенная выборка (400 тыс. токенов, не виделась при обучении):")
+            print("\nОтложенная выборка (400 тыс. токенов, не виделась при обучении):")
             print(f"  loss = {mean:.3f} нaт/токен   |   перплексия = {math.exp(mean):,.0f}")
             print(f"  (равномерное угадывание дало бы {math.log(lm.vocab_size):.3f})")
 

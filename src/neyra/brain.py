@@ -23,7 +23,8 @@ from .facts import FACTS
 from .intent import IntentModel
 from .model import GPT
 from .skills import (KnowledgeBase, Memory, calculate, looks_like_math,
-                     normalize_query, now_line, roots_overlap, terms)
+                     normalize_query, now_line, roots_overlap, same_root, stem,
+                     terms)
 from .tokenizer import BPETokenizer
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -71,6 +72,12 @@ HELP = ["Расскажи, что именно не получается — р�
         "Давай по порядку: в чём задача и что уже пробовал?"]
 
 
+# слова, с которых нормально начинается фраза — чтобы затравка не была обрывком
+OPENERS = set("""он она оно они я мы ты вы все всё это тот та там тут когда потом теперь
+вдруг между как что кто где если но а и в на за из от с со по у к о об до при для
+под над без через после перед около возле ещё еще уже лишь только разве даже""".split())
+
+
 def _pick(items: list[str]) -> str:
     return random.choice(items)
 
@@ -106,6 +113,22 @@ class Neyra:
             self._load_lm()
         self.history: list[dict] = []
         self.rng = np.random.default_rng()
+        self.banned = self._build_ban_mask()
+
+    def _build_ban_mask(self) -> np.ndarray:
+        """Ограниченное декодирование: запрещаем токены с цифрами, латиницей и
+        прочей служебной мешаниной. Корпус — старые книги с комментариями и годами,
+        без запрета модель охотно выплёвывает «1830 году» посреди фразы."""
+        if self.lm is None:
+            return np.zeros(0, dtype=np.int64)
+        allowed = set("абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
+                      " .,!?;:—-()\n\t")
+        ban = []
+        for tid in range(self.tok.vocab_size):
+            txt = self.tok.token_text(tid)
+            if any(ch not in allowed for ch in txt):
+                ban.append(tid)
+        return np.array(ban, dtype=np.int64)
 
     def _p(self, rel: str) -> str:
         return os.path.join(self.root, rel)
@@ -374,15 +397,18 @@ class Neyra:
         m = re.search(r"\bпро\s+([а-яё\- ]{3,24})", text.lower())
         if m:
             topic = m.group(1).strip()
-        seed, max_new = self._seed_for(topic, verse)
-        # best-of-N: у маленькой модели разброс большой, поэтому берём несколько
-        # кандидатов и оставляем самый связный по простой эвристике
+        seed, max_new, from_corpus = self._seed_for(topic, verse)
+        # best-of-N: маленькая модель даёт большой разброс, поэтому генерируем
+        # несколько вариантов и оставляем тот, что и модель, и эвристика считают лучше
         best, best_score = "", -1e9
-        for i in range(3):
-            raw = self.generate_sync(seed, max_new=max_new,
-                                    temperature=(0.9 if verse else 0.82) + 0.06 * i)
-            cand = _clean_generation(raw)
-            sc = self._score(cand)
+        for i in range(5):
+            ids, new = self._generate_tokens(
+                seed, max_new=max_new,
+                temperature=(0.72 if verse else 0.62) + 0.06 * i)
+            if not new:
+                continue
+            cand = _clean_generation("".join(self._text_deltas(iter(new))))
+            sc = self._avg_logprob(ids + new) + 0.45 * self._score(cand)
             if sc > best_score:
                 best, best_score = cand, sc
         body = best
@@ -390,11 +416,14 @@ class Neyra:
         if unsure:
             head = ("Точного ответа у меня в знаниях нет — я маленькая модель и не знаю "
                     "всего. Вот что я могу сочинить по этому поводу:\n\n")
-        kind = "стихи" if verse else "текст"
-        return self._out(head + body + f"\n\n— {kind} моей собственной модели (сид: «{seed}»).",
-                         "generate", conf, "нейросеть", t0, gen=True)
+        how = "начало взято из книг, которые я читала" if from_corpus else "затравка моя"
+        tail = (f"\n\n— Проба в стихах: {how}, продолжение — моя модель."
+                if verse else f"\n\n— Черновик: {how}, продолжение — моя модель.")
+        tail += (" Модель маленькая (1,7 млн параметров, два ядра CPU), "
+                 "поэтому связность такая, какая есть.")
+        return self._out(head + body + tail, "generate", conf, "нейросеть", t0, gen=True)
 
-    def _seed_for(self, topic: str | None, verse: bool) -> tuple[str, int]:
+    def _seed_for(self, topic: str | None, verse: bool) -> tuple[str, int, bool]:
         """Начало для генерации. Если есть тема — берём настоящую фразу из корпуса
         про эту тему: модели гораздо легче продолжать живой текст, чем холодный старт."""
         if topic:
@@ -403,19 +432,34 @@ class Neyra:
                 hits = self.kb.search(t, k=8)
             except Exception:
                 hits = []
+            troot = stem(t)
             for score, doc in hits:
-                if doc["source"] != "corpus" or score < 0.08:
+                if doc["source"] != "corpus" or score < 0.2:
                     continue
                 sentence = doc["text"].strip()
                 words = sentence.split()
-                if len(words) < 5:
+                if len(words) < 6 or len(sentence) < 55:
+                    continue
+                # в затравке должна реально встречаться тема
+                if not any(same_root(stem(w.strip(".,;:!?—-«»\"'")), troot)
+                           for w in words if len(w) > 3):
+                    continue
+                if re.search(r"\d", " ".join(words[:6])) or words[0].startswith("«"):
+                    continue
+                if not re.match(r"^[А-ЯЁа-яёA-Za-z]", words[0]) or len(words[0]) < 3:
+                    continue
+                # начало фразы — обычное слово, а не обрывок в косвенном падеже
+                if words[0].lower().strip(".,!?") not in OPENERS:
                     continue
                 head = " ".join(words[:5]).rstrip(",;:—-")
-                if head and head[0].lower() in "абвгдеёжзийклмнопрстуфхцчшщъыьэюя":
-                    head = head[0].upper() + head[1:]
-                return head + " ", 90 if verse else 130
-            return (f"{t.capitalize()},", 80) if verse else (f"{t.capitalize()}.", 120)
-        return ("И вот опять", 80) if verse else ("Утро было тихое, и", 120)
+                head = head[0].upper() + head[1:]
+                if head.count("—") or head.count("?"):
+                    continue
+                return head + " ", 90 if verse else 130, True
+            return ((f"{t.capitalize()},", 80, False) if verse
+                    else (f"{t.capitalize()}.", 120, False))
+        return ((("И вот опять", 80, False) if verse
+                 else ("Утро было тихое, и", 120, False)))
 
     # ------------------------------------------------------------------ генерация
     def _text_deltas(self, token_iter):
@@ -431,27 +475,49 @@ class Neyra:
                 yield text[len(prev):]
                 prev = text
 
-    def generate_sync(self, seed: str, max_new: int = 120, temperature: float = 0.85) -> str:
+    def _generate_tokens(self, seed: str, max_new: int = 120,
+                         temperature: float = 0.85) -> tuple[list[int], list[int]]:
         ids = self.tok.encode(seed)
         if not ids:
-            return ""
-        gen = self.lm.generate(np.array(ids, dtype=np.int32), max_new=max_new,
-                               temperature=temperature, top_k=40, top_p=0.95,
-                               repetition=1.12, rng=self.rng)
-        return "".join(self._text_deltas(gen))
+            return [], []
+        out = list(ids)
+        for t in self.lm.generate(np.array(ids, dtype=np.int32), max_new=max_new,
+                                  temperature=temperature, top_k=28, top_p=0.92,
+                                  repetition=1.18, rng=self.rng, banned=self.banned):
+            out.append(t)
+        return ids, out[len(ids):]
+
+    def generate_sync(self, seed: str, max_new: int = 120, temperature: float = 0.85) -> str:
+        _, new = self._generate_tokens(seed, max_new, temperature)
+        return "".join(self._text_deltas(iter(new)))
+
+    def _avg_logprob(self, seq: list[int]) -> float:
+        """Средняя лог-вероятность, которую модель сама даёт своему же тексту.
+        Кандидаты с более связным продолжением обычно получают её выше."""
+        seq = seq[-self.lm.ctx:]
+        x = np.array(seq, dtype=np.int32)[None, :]
+        _, logits, _ = self.lm.forward(x)
+        logits = logits[0].astype(np.float64)
+        logits -= logits.max(-1, keepdims=True)
+        logp = logits - np.log(np.exp(logits).sum(-1, keepdims=True))
+        start = max(0, len(seq) - 64)
+        idx = np.array(seq[start:], dtype=np.int32)
+        vals = logp[np.arange(start, len(seq)) - 1, idx] if start > 0 else logp[0, idx]
+        return float(np.mean(vals)) if len(vals) else -10.0
 
     def generate_stream(self, user_text: str, max_new: int = 120):
         """Генератор кусков текста для SSE: выдаёт по мере появления токенов."""
         verse = bool(re.search(r"стих|четверостиш|поэз|рифм", user_text.lower()))
         m = re.search(r"\bпро\s+([а-яё\- ]{3,24})", user_text.lower())
-        seed, n = self._seed_for(m.group(1).strip() if m else None, verse)
+        seed, n, _ = self._seed_for(m.group(1).strip() if m else None, verse)
         ids = self.tok.encode(seed)
         yield json.dumps({"seed": seed})
         buf = ""
         last = time.time()
         gen = self.lm.generate(np.array(ids, dtype=np.int32), max_new=max_new,
-                               temperature=0.9 if verse else 0.82, top_k=40,
-                               top_p=0.95, repetition=1.12, rng=self.rng)
+                               temperature=0.72 if verse else 0.62, top_k=28,
+                               top_p=0.92, repetition=1.18, rng=self.rng,
+                               banned=self.banned)
         for piece in self._text_deltas(gen):
             buf += piece
             if len(buf) >= 3 or (time.time() - last) > 0.25:
