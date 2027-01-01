@@ -6,6 +6,9 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+from neyra.console import setup_console  # noqa: E402
+
+setup_console()
 from neyra.tokenizer import BPETokenizer  # noqa: E402
 
 

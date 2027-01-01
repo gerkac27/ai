@@ -2,6 +2,9 @@
 """Численная проверка backprop: аналитические градиенты против конечных разниц."""
 import sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+from neyra.console import setup_console  # noqa: E402
+
+setup_console()
 
 import numpy as np
 from neyra.model import GPT

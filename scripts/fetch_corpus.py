@@ -84,7 +84,10 @@ def download(dest: str) -> str:
     urllib.request.urlretrieve(TARBALL, tgz)
     print(f"  {os.path.getsize(tgz) / 1e6:.1f} МБ скачано")
     with tarfile.open(tgz) as t:
-        t.extractall(dest)
+        try:
+            t.extractall(dest, filter="data")   # python 3.12+: безопасное извлечение
+        except TypeError:
+            t.extractall(dest)
     roots = [os.path.join(dest, d) for d in os.listdir(dest) if d.startswith("russian_literature")]
     return roots[0]
 

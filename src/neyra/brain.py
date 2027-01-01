@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import pickle
 import random
@@ -21,11 +22,12 @@ import time
 import numpy as np
 
 from .facts import FACTS
+from .homework import looks_like_homework, solve_homework
 from .intent import IntentModel
 from .model import GPT
 from .skills import (KnowledgeBase, Memory, calculate, looks_like_math,
-                     normalize_query, now_line, roots_overlap, same_root, stem,
-                     terms)
+                     normalize_query, now_line, root_hit, roots_overlap, same_root,
+                     stem, terms)
 from .tokenizer import BPETokenizer
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -35,10 +37,11 @@ GREET = ["Привет! Я Нейра — маленькая ИИ, котору�
          "Здравствуй! Готова поговорить — только учти, я небольшая модель, а не ChatGPT."]
 HOW = ["У меня всё ровно: параметры на месте, лосс не растёт.", "Всё хорошо — я как раз дремала между запросами.",
        "Отлично: только что посчитала градиент и ничего не сломалось."]
-CAPS = ("Я умею: здороваться и болтать, считать примеры, говорить время и дату, "
-        "искать в своих знаниях (факты + книги из корпуса), сочинять текст своей "
-        "языковой моделью и запоминать то, что ты просишь. Всё это работает локально, "
-        "без обращения к внешним сервисам.")
+CAPS = ("Я умею: делать домашку (решаю уравнения и примеры по шагам, разбираю "
+        "сочинения, эссе, задачи и доклады — с планом и критериями), считать примеры, "
+        "говорить время и дату, искать в своих знаниях (факты + книги из корпуса), "
+        "сочинять текст своей языковой моделью и запоминать то, что ты просишь. "
+        "Всё это работает локально, без обращения к внешним сервисам.")
 THANKS = ["Пожалуйста! Рада, что пригодилось.", "Не за что — для этого я и обучена.",
           "Всегда пожалуйста. Спрашивай ещё."]
 FAREWELL = ["До встречи! Буду тут, когда вернёшься.", "Пока! Модель останется в памяти.",
@@ -46,7 +49,7 @@ FAREWELL = ["До встречи! Буду тут, когда вернёшься
 PRAISE = ["Спасибо! Мне приятно — это мои веса стараются.", "Рада! Значит, обучение было не зря.",
           "Спасибо на добром слове."]
 INSULT = ["Бывает. Я небольшая модель и правда ошибаюсь — скажи, что было не так, и я попробую иначе.",
-          "Понимаю. Я не ChatGPT: у меня 1,7 млн параметров, зато всё своё. Давай попробуем ещё раз.",
+          "Понимаю. Я не ChatGPT: у меня 2,2 млн параметров, зато всё своё. Давай попробуем ещё раз.",
           "Не обижаюсь — у меня нет чувств. Но ответ можно улучшить: переформулируй запрос."]
 YES = ["Хорошо.", "Принято.", "Договорились."]
 NO = ["Хорошо, не буду.", "Как скажешь.", "Поняла, отменяю."]
@@ -66,7 +69,7 @@ JOKES = [
     "«Меня в BPE склеили с пробелом».",
     "Совесть — это когда ты обучил модель на тестовой выборке и потом всю ночь не спишь.",
 ]
-NO_KNOWLEDGE = ("Этого в моих знаниях нет, а выдумывать я не хочу. Я знаю 48 фактов "
+NO_KNOWLEDGE = ("Этого в моих знаниях нет, а выдумывать я не хочу. Я знаю 101 факт "
                 "(литература, нейросети, базовые понятия) и корпус русской прозы — "
                 "спроси про это или попроси что-нибудь сочинить.")
 HELP = ["Расскажи, что именно не получается — разберём по шагам.",
@@ -108,6 +111,7 @@ class Neyra:
         self.kb = KnowledgeBase(FACTS, self._p("data/corpus.txt"),
                                 self._p("data/kb_cache.pkl"))
         self.kb_ms = (time.time() - t0) * 1000
+        self.freq: dict[str, int] = {}
         self.lexicon: set[str] = self._build_lexicon()
         self.lm: GPT | None = None
         self.lm_meta: dict = {}
@@ -145,7 +149,14 @@ class Neyra:
                 p = self._p(name)
                 if os.path.exists(p) and os.path.exists(p + ".json"):
                     try:
-                        self.lm = GPT.load(p)
+                        lm = GPT.load(p)
+                        if lm.vocab_size != self.tok.vocab_size:
+                            # веса от другого словаря: молча выдавать кашу нельзя
+                            print(f"! {name}: словарь модели {lm.vocab_size}, "
+                                  f"а токенизатор {self.tok.vocab_size} — "
+                                  f"веса пропущены, переобучите модель", flush=True)
+                            continue
+                        self.lm = lm
                         self.lm_meta = getattr(self.lm, "meta", {})
                         self.lm_meta["file"] = name
                         self._lm_path = p
@@ -158,14 +169,16 @@ class Neyra:
 
     def _build_lexicon(self) -> set[str]:
         """Словарь словоформ из корпуса: нужен, чтобы отличать настоящие слова
-        от выдуманных вроде «бекторых». Считается один раз и кэшируется."""
+        от выдуманных вроде «бекторых». Заодно копим частоты: живая проза состоит
+        из частых слов, а «каша» — из редких обрывков. Считается один раз и кэшируется."""
         cache = self._p("data/lexicon.pkl")
         corpus = self._p("data/corpus.txt")
         stamp = os.path.getmtime(corpus) if os.path.exists(corpus) else 0
         if os.path.exists(cache):
             try:
                 data = pickle.load(open(cache, "rb"))
-                if abs(data.get("stamp", 0) - stamp) < 1:
+                if abs(data.get("stamp", 0) - stamp) < 1 and "freq" in data:
+                    self.freq = data["freq"]
                     return data["words"]
             except Exception:
                 pass
@@ -175,8 +188,11 @@ class Neyra:
         cnt = Counter(w.lower() for w in re.findall(r"[А-Яа-яЁё]{2,}",
                                                    open(corpus, encoding="utf-8").read()))
         words = {w for w, c in cnt.items() if c >= 3}
+        # частоты — только для слов, которые модель вообще может выдать
+        self.freq = {w: c for w, c in cnt.items() if c >= 10}
         try:
-            pickle.dump({"stamp": stamp, "words": words}, open(cache, "wb"))
+            pickle.dump({"stamp": stamp, "words": words, "freq": self.freq},
+                        open(cache, "wb"))
         except Exception:
             pass
         return words
@@ -289,8 +305,16 @@ class Neyra:
             return self._out(
                 "Похоже, я ушла не туда. Скажи проще — например «что такое кот», "
                 "«сколько будет 25*4» или «сочини строчку про дождь». "
-                "Моя сильная часть — считать, искать в знаниях и помнить; "
+                "Моя сильная часть — домашка, счёт, знания и память; "
                 "текст я сочиняю пока черновой.", "clarify", 1.0, "честно", t0)
+
+        if looks_like_homework(text) and not re.search(r"\b(код|программ|скрипт)\b", low):
+            try:
+                hw = solve_homework(text, kb=self.kb)
+            except Exception:
+                hw = None
+            if hw:
+                return self._out(hw, "homework", max(conf, 0.75), "навык", t0)
 
         if looks_like_math(text):
             res = calculate(text)
@@ -328,8 +352,15 @@ class Neyra:
         hits = self.kb.search(text, k=8)
         qterms = set(terms(normalize_query(text) or text))
         fact_hit = self.kb.search_facts(text)
-        overlap_only = bool(fact_hit and roots_overlap(
+        overlap_only = bool(fact_hit and root_hit(
             fact_hit[1].get("topic_terms", set()), qterms))
+
+        # короткая вежливость («привет», «спасибо») — это точно не вопрос о знаниях
+        if (len(text.split()) <= 3 and conf >= 0.7 and pred in
+                ("greeting", "farewell", "thanks", "praise", "how_are_you")):
+            canned = {"greeting": GREET, "farewell": FAREWELL, "thanks": THANKS,
+                      "praise": PRAISE, "how_are_you": HOW}[pred]
+            return self._out(_pick(canned), pred, conf, "навык", t0)
 
         definition_q = re.search(r"что такое|кто так|что значит|объясни|"
                                  r"дай определение|расскажи (про|о|об)\b", low)
@@ -462,6 +493,17 @@ class Neyra:
             known = sum(1 for w in words if w.lower() in self.lexicon)
             unknown = 1.0 - known / len(words)
             score -= 3.2 * unknown
+
+        # частота слов: «и в не что он» — это проза, «кавалерху плотамье» — нет
+        if self.freq:
+            logs = [math.log10(1 + self.freq.get(w.lower(), 0)) for w in words]
+            score += 0.9 * (sum(logs) / len(logs) - 1.4)
+
+        # фраза, оборванная на запятой или предлоге, — плохой финал
+        tail_word = words[-1].lower() if words else ""
+        if text.rstrip().endswith((",", "—", "-", ":", ";")) or tail_word in (
+                "и", "в", "на", "с", "к", "по", "из", "от", "что", "как", "но", "а"):
+            score -= 0.45
         return score
 
     def _compose(self, text: str, conf: float, t0: float, unsure: bool = False) -> dict:
@@ -503,7 +545,7 @@ class Neyra:
         how = "начало взято из книг, которые я читала" if from_corpus else "затравка моя"
         tail = (f"\n\n— Проба в стихах: {how}, продолжение — моя модель."
                 if verse else f"\n\n— Черновик: {how}, продолжение — моя модель.")
-        tail += (" Модель маленькая (1,7 млн параметров, два ядра CPU), "
+        tail += (" Модель маленькая (2,2 млн параметров, два ядра CPU), "
                  "поэтому связность такая, какая есть.")
         return self._out(head + body + tail, "generate", conf, "нейросеть", t0, gen=True)
 
@@ -567,7 +609,7 @@ class Neyra:
         out = list(ids)
         for t in self.lm.generate(np.array(ids, dtype=np.int32), max_new=max_new,
                                   temperature=temperature, top_k=28, top_p=0.92,
-                                  repetition=1.18, rng=self.rng, banned=self.banned):
+                                  repetition=1.3, rng=self.rng, banned=self.banned):
             out.append(t)
         return ids, out[len(ids):]
 
@@ -600,7 +642,7 @@ class Neyra:
         last = time.time()
         gen = self.lm.generate(np.array(ids, dtype=np.int32), max_new=max_new,
                                temperature=0.72 if verse else 0.62, top_k=28,
-                               top_p=0.92, repetition=1.18, rng=self.rng,
+                               top_p=0.92, repetition=1.3, rng=self.rng,
                                banned=self.banned)
         for piece in self._text_deltas(gen):
             buf += piece

@@ -6,6 +6,9 @@ import random
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+from neyra.console import setup_console  # noqa: E402
+
+setup_console()
 from neyra.intent import IntentModel  # noqa: E402
 from neyra.intent_data import DATA  # noqa: E402
 
@@ -35,8 +38,8 @@ PROBE = [
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="weights/intent.npz")
-    ap.add_argument("--epochs", type=int, default=700)
-    ap.add_argument("--lr", type=float, default=4e-3)
+    ap.add_argument("--epochs", type=int, default=900)
+    ap.add_argument("--lr", type=float, default=3e-3)
     a = ap.parse_args()
 
     # чуть-чуть валидации: 12% примеров держим отдельно

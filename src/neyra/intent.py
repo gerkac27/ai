@@ -18,7 +18,7 @@ INTENTS = [
     "greeting", "farewell", "thanks", "who_are_you", "how_are_you",
     "capabilities", "about_training", "math", "timedate", "generate",
     "knowledge", "memory_store", "memory_recall", "praise", "insult",
-    "joke", "help_me", "yes", "no",
+    "joke", "help_me", "yes", "no", "homework",
 ]
 
 

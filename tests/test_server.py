@@ -64,7 +64,7 @@ def main() -> int:
         print("  ✓ GET /web/style.css")
 
         stats = json.loads(get(base + "/api/stats"))
-        assert stats["params"] > 0 and stats["vocab"] == 3000
+        assert stats["params"] > 0 and stats["vocab"] >= 6000, stats
         print(f"  ✓ /api/stats: {stats['params']:,} параметров, "
               f"{stats['kb_docs']:,} фрагментов знаний")
 
@@ -75,6 +75,10 @@ def main() -> int:
         r = post(base + "/api/chat", {"msg": "что такое токен"})
         assert r["source"] == "знания", r
         print("  ✓ /api/chat (знания)")
+
+        r = post(base + "/api/chat", {"msg": "сделай дз: реши уравнение 2x + 5 = 15"})
+        assert r["intent"] == "homework" and "x = 5" in r["reply"], r
+        print("  ✓ /api/chat (домашка: уравнение)")
 
         # SSE: читаем несколько событий
         req = urllib.request.Request(

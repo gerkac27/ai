@@ -18,13 +18,22 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+from neyra.console import ensure_data, setup_console  # noqa: E402
 from neyra.model import AdamW, GPT  # noqa: E402
 from neyra.tokenizer import BPETokenizer  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+setup_console()
 
 
 def tokens_for(corpus_path: str, tok_path: str, cache_path: str) -> np.ndarray:
+    for path, what in ((corpus_path, "корпус"), (tok_path, "словарь токенизатора")):
+        if not os.path.exists(path):
+            raise SystemExit(
+                f"\nНе найден {what}: {path}\n"
+                f"Соберите данные: python3 scripts/fetch_corpus.py "
+                f"и python3 scripts/train_tokenizer.py\n"
+                f"Или запустите обучение ещё раз — скрипт достроит всё сам.")
     stamp = f"{os.path.getmtime(corpus_path)}:{os.path.getmtime(tok_path)}"
     if os.path.exists(cache_path) and os.path.exists(cache_path + ".stamp"):
         if open(cache_path + ".stamp").read().strip() == stamp:
@@ -67,8 +76,11 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args()
 
-    os.makedirs(os.path.dirname(a.out), exist_ok=True)
-    os.makedirs(os.path.dirname(a.log), exist_ok=True)
+    os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
+    os.makedirs(os.path.dirname(a.log) or ".", exist_ok=True)
+
+    # свежий клон: нет корпуса/словаря/классификатора — достраиваем сами
+    ensure_data(ROOT, corpus=a.corpus, tokenizer=a.tokenizer)
 
     tok = BPETokenizer.load(a.tokenizer)
     data = tokens_for(a.corpus, a.tokenizer, os.path.join(ROOT, "data/tokens.npy"))
@@ -83,7 +95,8 @@ def main() -> int:
         model = GPT.load(ckpt)
         meta = getattr(model, "meta", {})
         started = float(meta.get("steps", 0))
-        best_val = float(meta.get("best_val", float("inf")))
+        bv = meta.get("best_val")
+        best_val = float(bv) if bv not in (None, "") else float("inf")
         print(f"продолжаю с шага {int(started)}, лучший val {best_val:.4f}")
     else:
         model = GPT(tok.vocab_size, a.d_model, a.layers, a.heads, a.ctx, seed=a.seed)

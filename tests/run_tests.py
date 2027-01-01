@@ -13,6 +13,8 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 
 import numpy as np  # noqa: E402
 
+from neyra.homework import (check_essay, looks_like_homework, solve_equation,  # noqa: E402
+                            solve_homework)
 from neyra.intent import IntentModel, vectorize  # noqa: E402
 from neyra.model import GPT  # noqa: E402
 from neyra.skills import Memory, calculate, now_line  # noqa: E402
@@ -116,6 +118,27 @@ def test_intent() -> None:
     assert vectorize("привет").shape == (2048,)
 
 
+def test_homework() -> None:
+    # линейное уравнение решается с проверкой
+    lin = solve_equation("2x + 5", "15")
+    assert lin and "x = 5" in lin, lin
+    # квадратное — через дискриминант
+    sq = solve_equation("x**2 - 5x + 6", "0")
+    assert sq and "x₁" in sq and "3" in sq and "2" in sq, sq
+    # без корней — честно
+    no = solve_equation("x**2 + 4", "0")
+    assert no and "нет" in no.lower(), no
+    # каркас сочинения
+    essay = solve_homework("напиши сочинение на тему образ Татьяны Лариной")
+    assert essay and "План по шагам" in essay and "тезис" in essay, essay
+    # проверка присланного текста
+    rev = check_essay("проверь моё сочинение: " + "Я считаю, что лес важен. " * 20)
+    assert rev and "Проверила" in rev and "/8" in rev, rev
+    # не домашка — не отвечаем
+    assert solve_homework("расскажи про котов") is None
+    assert not looks_like_homework("как дела")
+
+
 def test_end_to_end() -> None:
     from neyra.brain import Neyra
     n = Neyra(load_lm=False)
@@ -125,6 +148,8 @@ def test_end_to_end() -> None:
     assert r["source"] == "знания" and "внимани" in r["reply"].lower(), r["reply"]
     r = n.handle("который час")
     assert "Сейчас" in r["reply"], r["reply"]
+    r = n.handle("сделай дз: реши уравнение 2x + 5 = 15")
+    assert r["intent"] == "homework" and "x = 5" in r["reply"], r["reply"]
 
 
 if __name__ == "__main__":
@@ -135,6 +160,7 @@ if __name__ == "__main__":
     check("время и дата", test_time)
     check("память: сохранение и чтение", test_memory)
     check("классификатор намерений", test_intent)
+    check("домашка: уравнения и каркас сочинения", test_homework)
     check("сквозной ответ через мозг", test_end_to_end)
     print(f"\nИтого: {PASS} успешно, {FAIL} с ошибками")
     sys.exit(0 if FAIL == 0 else 1)

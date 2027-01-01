@@ -1,7 +1,7 @@
 {
- "steps": 8000,
- "best_val": 4.291978577461123,
- "vocab_size": 3000,
+ "steps": 5400,
+ "best_val": 4.9483439052358635,
+ "vocab_size": 6000,
  "d_model": 160,
  "n_layers": 4,
  "n_heads": 4,

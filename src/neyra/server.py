@@ -177,6 +177,9 @@ def main() -> int:
     ap.add_argument("--host", default="0.0.0.0")
     a = ap.parse_args()
 
+    from .console import ensure_data
+    ensure_data(ROOT)          # корпус/словарь/классификатор достраиваем сами
+
     global BRAIN
     t0 = time.time()
     print("Нейра: загружаю токенизатор, модель, память, знания…", flush=True)

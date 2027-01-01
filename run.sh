@@ -11,21 +11,6 @@ if importlib.util.find_spec("numpy") is None:
     sys.exit("numpy не установлен: pip install numpy")
 PY
 
-if [ ! -f data/corpus.txt ]; then
-  echo "→ корпуса нет, скачиваю…"
-  python3 scripts/fetch_corpus.py
-fi
-if [ ! -f weights/tokenizer.json ]; then
-  echo "→ обучаю токенизатор…"
-  python3 scripts/train_tokenizer.py
-fi
-if [ ! -f weights/intent.npz ]; then
-  echo "→ обучаю классификатор намерений…"
-  python3 scripts/train_intent.py
-fi
-if [ ! -f weights/lm.npz ]; then
-  echo "→ языковой модели нет: обучаю (это долго; можно прервать и запустить снова)…"
-  python3 scripts/train_lm.py --minutes 30
-fi
+python3 scripts/prepare.py
 
 exec python3 -m neyra.server --port "$PORT"

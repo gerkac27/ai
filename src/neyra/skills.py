@@ -60,6 +60,25 @@ def roots_overlap(a: set[str], b: set[str]) -> set[str]:
     return {x for x in a if any(same_root(x, y) for y in b)}
 
 
+def root_hit(topic_terms: set[str], qterms: set[str]) -> bool:
+    """Точное совпадение основ или «длинная» догадка.
+
+    Грубое same_root спасает от беглых гласных («любви»/«любовь»), но на коротких
+    основах врёт: «прив» (привет) и «причасти» (причастие) выглядят роднёй.
+    Поэтому догадку разрешаем только для основ от 5 букв.
+    """
+    for t in topic_terms:
+        for q in qterms:
+            if t == q:
+                return True
+            # «кот» и «котов», «дождь» и «дождя»: одна основа — вложение
+            if len(t) >= 3 and len(q) >= 3 and (t.startswith(q) or q.startswith(t)):
+                return True
+            if min(len(t), len(q)) >= 5 and same_root(t, q):
+                return True
+    return False
+
+
 def normalize_query(text: str) -> str:
     """Для запроса выкидываем служебные слова: «что такое любовь» → «любовь»."""
     keep = [w for w in WORD.findall(text.lower().replace("ё", "е"))
@@ -280,7 +299,7 @@ class Memory:
 class KnowledgeBase:
     """TF-IDF поиск по фактам + фрагментам корпуса, который читала модель."""
 
-    CACHE_VERSION = 3      # менять при изменении структуры индекса
+    CACHE_VERSION = 4      # менять при изменении структуры индекса
 
     def __init__(self, facts: dict[str, str], corpus_path: str | None = None,
                  cache_path: str | None = None, max_sentences: int = 60_000):
@@ -292,8 +311,10 @@ class KnowledgeBase:
         if cache_path and os.path.exists(cache_path):
             try:
                 data = pickle.load(open(cache_path, "rb"))
-                if data.get("version") == self.CACHE_VERSION or all(
-                        "topic_terms" in d for d in data["docs"] if d["source"] == "fact"):
+                if (data.get("version") == self.CACHE_VERSION
+                        and data.get("facts_sig") == self._facts_sig()
+                        and all("topic_terms" in d for d in data["docs"]
+                                if d["source"] == "fact")):
                     self.docs, self.idf, self.vecs = (data["docs"], data["idf"],
                                                       data["vecs"])
                     return
@@ -306,10 +327,16 @@ class KnowledgeBase:
         if cache_path:
             try:
                 pickle.dump({"version": self.CACHE_VERSION, "docs": self.docs,
+                             "facts_sig": self._facts_sig(),
                              "idf": self.idf, "vecs": self.vecs},
                             open(cache_path, "wb"))
             except Exception:
                 pass
+
+    def _facts_sig(self) -> int:
+        """Подпись набора фактов: поменял facts.py — кэш пересобирается сам."""
+        import zlib
+        return zlib.crc32("|".join(f"{k}={v}" for k, v in sorted(self.facts.items())).encode())
 
     def _add_facts(self) -> None:
         for topic, text in self.facts.items():
@@ -358,9 +385,8 @@ class KnowledgeBase:
             if d["source"] != "fact":
                 continue
             score = sum(d["vec"].get(t, 0.0) for t in qset)
-            overlap = roots_overlap(d.get("topic_terms", set()), qset)
-            if overlap:
-                score += 1.0 + 0.25 * len(overlap)
+            if root_hit(d.get("topic_terms", set()), qset):
+                score += 1.0
             elif score < 0.6:
                 continue
             if best is None or score > best[0]:

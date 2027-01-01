@@ -114,6 +114,22 @@ def main() -> int:
         mark = "✓" if want in best.lower() else "✗"
         print(f"  {mark} «{q}» → {best[:88]}…")
 
+    # ── домашка
+    print("\nДомашка:")
+    from neyra.homework import check_essay, solve_equation, solve_homework
+    hw = [("2x + 5", "15", "x = 5"), ("x**2 - 5x + 6", "0", "x₁ = (−b + √D)/(2a) = 3"),
+          ("3(x - 2)", "9", "x = 5"), ("x**2 + 4", "0", "нет")]
+    for lhs, rhs, want in hw:
+        got = solve_equation(lhs, rhs) or "—"
+        mark = "✓" if want in got else "✗"
+        print(f"  {mark} {lhs} = {rhs}: {got.splitlines()[0][:60]}")
+    essay = solve_homework("напиши сочинение на тему образ Татьяны Лариной", kb=kb)
+    print(f"  {'✓' if essay and 'тезис' in essay else '✗'} каркас сочинения: "
+          f"{(essay or '—').splitlines()[0][:60]}")
+    rev = check_essay("проверь сочинение: " + "Я считаю, что лес важен для человека. " * 15)
+    print(f"  {'✓' if rev and '/8' in rev else '✗'} проверка текста: "
+          f"{(rev or '—').splitlines()[0][:70]}")
+
     print("\n" + "═" * 68)
     return 0
 
