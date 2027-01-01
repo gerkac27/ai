@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Нейра — своя ИИ, обученная с нуля</title>
+<meta name="description" content="Нейра: собственный трансформер на NumPy, свой BPE-токенизатор, свой сервер. Обучена в этом репозитории.">
+<link rel="stylesheet" href="/web/style.css">
+</head>
+<body>
+<div class="bg-glow"></div>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">Н</div>
+    <div class="brand-text">
+      <h1>Нейра</h1>
+      <p>своя ИИ · NumPy · без внешних API</p>
+    </div>
+  </div>
+  <div class="top-right">
+    <span class="pill" id="statusPill"><i class="dot"></i> загружаю модель…</span>
+    <button class="ghost" id="panelToggle" title="Параметры модели">параметры</button>
+  </div>
+</header>
+
+<main class="layout">
+  <section class="chat">
+    <div class="messages" id="messages">
+      <div class="msg bot">
+        <div class="avatar">Н</div>
+        <div class="bubble">
+          <p class="hello">Привет. Я <b>Нейра</b> — небольшая ИИ, которую написали и обучили
+          прямо здесь: свой трансформер, свой токенизатор, свой сервер. Ни одного запроса
+          к чужим моделям.</p>
+          <p class="hello">Спроси что-нибудь, попроси посчитать, или скажи
+          «сочини стих про зиму» — увидишь мою языковую модель в деле.</p>
+          <div class="meta"><span class="src">локальная модель</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="suggest" id="suggest">
+      <button>кто ты?</button>
+      <button>сколько будет 144 / 12 + 7</button>
+      <button>который час</button>
+      <button>что такое трансформер</button>
+      <button>сочини стих про море</button>
+      <button>расскажи анекдот</button>
+      <button>что ты умеешь?</button>
+    </div>
+
+    <form class="composer" id="composer">
+      <textarea id="input" rows="1" placeholder="Напиши Нейре…" autocomplete="off"></textarea>
+      <button type="submit" id="send" title="Отправить">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l16-8-6 8 6 8-16-8z"/></svg>
+      </button>
+    </form>
+    <p class="disclaimer">Нейра — маленькая модель, обученная на 9 МБ русской литературы.
+      Она может ошибаться: это не ChatGPT, а собственный эксперимент, который работает локально.</p>
+  </section>
+
+  <aside class="panel" id="panel">
+    <div class="card">
+      <h2>Архитектура</h2>
+      <div class="grid">
+        <div><span class="k">параметров</span><b id="s-params">…</b></div>
+        <div><span class="k">слоёв</span><b id="s-layers">…</b></div>
+        <div><span class="k">голов внимания</span><b id="s-heads">…</b></div>
+        <div><span class="k">контекст</span><b id="s-ctx">…</b></div>
+        <div><span class="k">словарь</span><b id="s-vocab">…</b></div>
+        <div><span class="k">d_model</span><b id="s-dmodel">…</b></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Обучение</h2>
+      <div class="chart-wrap"><canvas id="chart" height="90"></canvas></div>
+      <div class="grid tight">
+        <div><span class="k">шагов</span><b id="s-steps">…</b></div>
+        <div><span class="k">val loss</span><b id="s-val">…</b></div>
+        <div><span class="k">корпус</span><b id="s-corpus">…</b></div>
+        <div><span class="k">знаний</span><b id="s-kb">…</b></div>
+      </div>
+      <p class="note">Кривая — настоящий лог обучения: forward и backward написаны
+        вручную на NumPy, градиенты проверены конечными разницами.</p>
+    </div>
+
+    <div class="card">
+      <h2>Что умеет</h2>
+      <div class="tags">
+        <span>посчитать</span><span>время и дата</span><span>память</span>
+        <span>поиск по знаниям</span><span>сочинять</span><span>шутить</span>
+        <span>о себе</span>
+      </div>
+      <p class="note">Маршрутизация: своя нейросеть-классификатор (19 намерений)
+        + правила + TF-IDF поиск + генерация языковой моделью.</p>
+    </div>
+  </aside>
+</main>
+
+<script src="/web/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+# данные и артефакты обучения (воспроизводятся скриптами)
+data/corpus.txt
+data/tokens.npy
+data/tokens.npy.stamp
+data/kb_cache.pkl
+data/memory.json
+logs/
+weights/lm.npz.best.npz
+weights/lm.npz.best.npz.json
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
