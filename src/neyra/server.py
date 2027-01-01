@@ -97,6 +97,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/health":
             return self._json({"ok": True, "uptime": round(time.time() - STARTED, 1)})
         if path == "/api/stats":
+            BRAIN.maybe_reload()
             return self._json(BRAIN.stats())
         if path == "/api/stream":
             msg = (q.get("msg") or [""])[0]
@@ -121,6 +122,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return self._json({"error": "bad json"}, 400)
         msg = str(payload.get("msg", ""))[:2000]
+        BRAIN.maybe_reload()
         try:
             res = BRAIN.handle(msg)
         except Exception:
@@ -142,6 +144,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode())
             self.wfile.flush()
 
+        BRAIN.maybe_reload()
         try:
             res = BRAIN.handle(msg, stream=True)
             if res.get("stream") and BRAIN.lm is not None:

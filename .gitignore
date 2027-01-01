@@ -6,6 +6,7 @@ data/kb_cache.pkl
 data/memory.json
 logs/
 weights/lm.npz.best.npz
+weights/lm_clean.npz*
 weights/lm.npz.best.npz.json
 
 # python

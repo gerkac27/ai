@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import pickle
 import random
 import re
 import time
@@ -65,7 +66,7 @@ JOKES = [
     "«Меня в BPE склеили с пробелом».",
     "Совесть — это когда ты обучил модель на тестовой выборке и потом всю ночь не спишь.",
 ]
-NO_KNOWLEDGE = ("Этого в моих знаниях нет, а выдумывать я не хочу. Я знаю 40 фактов "
+NO_KNOWLEDGE = ("Этого в моих знаниях нет, а выдумывать я не хочу. Я знаю 48 фактов "
                 "(литература, нейросети, базовые понятия) и корпус русской прозы — "
                 "спроси про это или попроси что-нибудь сочинить.")
 HELP = ["Расскажи, что именно не получается — разберём по шагам.",
@@ -107,8 +108,12 @@ class Neyra:
         self.kb = KnowledgeBase(FACTS, self._p("data/corpus.txt"),
                                 self._p("data/kb_cache.pkl"))
         self.kb_ms = (time.time() - t0) * 1000
+        self.lexicon: set[str] = self._build_lexicon()
         self.lm: GPT | None = None
         self.lm_meta: dict = {}
+        self._lm_path: str | None = None
+        self._lm_mtime: float = 0.0
+        self._reload_checked: float = 0.0
         if load_lm:
             self._load_lm()
         self.history: list[dict] = []
@@ -143,10 +148,59 @@ class Neyra:
                         self.lm = GPT.load(p)
                         self.lm_meta = getattr(self.lm, "meta", {})
                         self.lm_meta["file"] = name
+                        self._lm_path = p
+                        self._lm_mtime = os.path.getmtime(p)
+                        self.banned = self._build_ban_mask()
                         return
                     except Exception:
                         continue
             time.sleep(1.5)
+
+    def _build_lexicon(self) -> set[str]:
+        """Словарь словоформ из корпуса: нужен, чтобы отличать настоящие слова
+        от выдуманных вроде «бекторых». Считается один раз и кэшируется."""
+        cache = self._p("data/lexicon.pkl")
+        corpus = self._p("data/corpus.txt")
+        stamp = os.path.getmtime(corpus) if os.path.exists(corpus) else 0
+        if os.path.exists(cache):
+            try:
+                data = pickle.load(open(cache, "rb"))
+                if abs(data.get("stamp", 0) - stamp) < 1:
+                    return data["words"]
+            except Exception:
+                pass
+        if not os.path.exists(corpus):
+            return set()
+        from collections import Counter
+        cnt = Counter(w.lower() for w in re.findall(r"[А-Яа-яЁё]{2,}",
+                                                   open(corpus, encoding="utf-8").read()))
+        words = {w for w, c in cnt.items() if c >= 3}
+        try:
+            pickle.dump({"stamp": stamp, "words": words}, open(cache, "wb"))
+        except Exception:
+            pass
+        return words
+
+    def maybe_reload(self, min_interval: float = 4.0) -> bool:
+        """Подхватить свежие веса, пока идёт обучение, не перезапуская сервер."""
+        now = time.time()
+        if now - self._reload_checked < min_interval or not self._lm_path:
+            return False
+        self._reload_checked = now
+        try:
+            mtime = os.path.getmtime(self._lm_path)
+        except OSError:
+            return False
+        if mtime <= self._lm_mtime:
+            return False
+        try:
+            fresh = GPT.load(self._lm_path)
+        except Exception:
+            return False
+        self.lm, self.lm_meta = fresh, getattr(fresh, "meta", {})
+        self._lm_mtime = mtime
+        self.banned = self._build_ban_mask()
+        return True
 
     # ------------------------------------------------------------------ статистика
     def stats(self) -> dict:
@@ -229,6 +283,14 @@ class Neyra:
             self.memory.store(f"меня зовут {m.group(1)}")
             return self._out(f"Приятно познакомиться, {m.group(1).capitalize()}! "
                              f"Записала в память.", "memory_store", 1.0, "навык", t0)
+
+        if re.match(r"^(ничего\s+)?не\s+пон(ял|яла|ят|имаю)|^не\s+понятно$|^в\s+смысле\b|"
+                    r"^что\?$|^это\s+не\s+то$|^что\s+ты\s+нес[её]шь|^бред$", low):
+            return self._out(
+                "Похоже, я ушла не туда. Скажи проще — например «что такое кот», "
+                "«сколько будет 25*4» или «сочини строчку про дождь». "
+                "Моя сильная часть — считать, искать в знаниях и помнить; "
+                "текст я сочиняю пока черновой.", "clarify", 1.0, "честно", t0)
 
         if looks_like_math(text):
             res = calculate(text)
@@ -361,23 +423,45 @@ class Neyra:
         return self._out("\n\n".join(parts), intent, max(conf, 0.5),
                          "знания", t0, detail=detail)
 
-    @staticmethod
-    def _score(text: str) -> float:
-        """Грубая оценка качества генерации: кириллица, длины слов, завершённость."""
+    def _score(self, text: str) -> float:
+        """Оценка качества продолжения. Маленькая модель любит зацикливаться на
+        именах героев и репликах-ярлыках («Паратов. Кнуров.»), а по вероятности
+        самой модели такой мусор как раз самый «правдоподобный». Поэтому считаем
+        не только вероятность, но и признаки живой прозы."""
         letters = [c for c in text if c.isalpha()]
-        if len(letters) < 25:
+        if len(letters) < 40:
             return -10.0
         cyr = sum(1 for c in letters if "а" <= c.lower() <= "я" or c.lower() == "ё")
         words = [w for w in re.split(r"[^\wа-яёА-ЯЁ]+", text) if w]
-        if not words:
+        if len(words) < 8:
             return -10.0
+        score = 2.2 * (cyr / len(letters))                      # кириллица
         avg = sum(len(w) for w in words) / len(words)
-        score = 2.0 * (cyr / len(letters))          # доля кириллицы
-        score += 0.5 if 3.0 <= avg <= 7.0 else -0.4  # правдоподобная длина слов
-        score += 0.35 * (sum(1 for c in text if c in ".!?…") > 0)
-        score -= 0.25 * len(re.findall(r"([а-яё]{2,})\1", text))   # повторы «тоТо»
-        score -= 0.3 * (text.count(",") > len(words) * 0.4)         # запятые в каждом слове
-        score -= 0.5 * (len(re.findall(r"[A-Za-z]", text)) / max(len(letters), 1))
+        score += 0.5 if 3.0 <= avg <= 7.5 else -0.5             # длина слов
+
+        # реплики-ярлыки «Имя.» — главный признак драматургического мусора
+        labels = len(re.findall(r"(?:^|[\s.!?—])[А-ЯЁ][а-яё]{2,}\.\s", text))
+        score -= 1.5 * min(labels, 4)
+
+        # разнообразие: живого текста не бывает из трёх слов по кругу
+        uniq = len({w.lower() for w in words}) / len(words)
+        score += 1.2 * (uniq - 0.45)
+
+        # повторы одинаковых имён с большой буквы
+        caps = [w for w in words if w[:1].isupper()]
+        if caps:
+            score -= 0.8 * (1 - len(set(caps)) / len(caps))
+
+        score += 0.3 if text.rstrip()[-1:] in ".!?…" else -0.2
+        score -= 0.4 * (text.count(",") > len(words) * 0.35)
+        score -= 0.8 * (len(re.findall(r"[A-Za-z]", text)) / max(len(letters), 1))
+        score -= 0.8 * (sum(ch.isdigit() for ch in text) / max(len(text), 1))
+
+        # настоящие ли это слова: выдуманные формы — главный признак недоученности
+        if self.lexicon:
+            known = sum(1 for w in words if w.lower() in self.lexicon)
+            unknown = 1.0 - known / len(words)
+            score -= 3.2 * unknown
         return score
 
     def _compose(self, text: str, conf: float, t0: float, unsure: bool = False) -> dict:
@@ -401,14 +485,14 @@ class Neyra:
         # best-of-N: маленькая модель даёт большой разброс, поэтому генерируем
         # несколько вариантов и оставляем тот, что и модель, и эвристика считают лучше
         best, best_score = "", -1e9
-        for i in range(5):
+        for i in range(3):
             ids, new = self._generate_tokens(
                 seed, max_new=max_new,
-                temperature=(0.72 if verse else 0.62) + 0.06 * i)
+                temperature=(0.72 if verse else 0.62) + 0.09 * i)
             if not new:
                 continue
             cand = _clean_generation("".join(self._text_deltas(iter(new))))
-            sc = self._avg_logprob(ids + new) + 0.45 * self._score(cand)
+            sc = self._avg_logprob(ids + new) + 0.9 * self._score(cand)
             if sc > best_score:
                 best, best_score = cand, sc
         body = best
@@ -455,11 +539,11 @@ class Neyra:
                 head = head[0].upper() + head[1:]
                 if head.count("—") or head.count("?"):
                     continue
-                return head + " ", 90 if verse else 130, True
-            return ((f"{t.capitalize()},", 80, False) if verse
-                    else (f"{t.capitalize()}.", 120, False))
-        return ((("И вот опять", 80, False) if verse
-                 else ("Утро было тихое, и", 120, False)))
+                return head + " ", 60 if verse else 85, True
+            return ((f"{t.capitalize()},", 55, False) if verse
+                    else (f"{t.capitalize()}.", 80, False))
+        return ((("И вот опять", 55, False) if verse
+                 else ("Утро было тихое, и", 80, False)))
 
     # ------------------------------------------------------------------ генерация
     def _text_deltas(self, token_iter):

@@ -31,6 +31,52 @@ TOTAL_TARGET = 9_000_000            # байт итогового корпуса
 WS = re.compile(r"[ \t\u00a0]+")
 BLANK = re.compile(r"\n{3,}")
 
+# ── чистка от драматургии: пьесы дают модели имена героев вместо прозы
+SPEAKER_LINE = re.compile(r"^[А-ЯЁ][А-ЯЁа-яё\-]{1,20}\.\s*$", re.M)
+SPEAKER_INLINE = re.compile(r"^((?:[А-ЯЁ]{2,}[а-яё]*|[А-ЯЁ][а-яё]{2,}))\.\s+", re.M)
+STAGE = re.compile(r"\([^()]{1,60}\)")
+DRAMA_MARKERS = ("ДЕЙСТВУЮЩИЕ ЛИЦА", "Действующие лица", "ЯВЛЕНИЕ", "Явление",
+                 "Комедия в", "Драма в", "Пьеса в", "в четырёх действиях",
+                 "в пяти действиях", "в трёх действиях")
+DIGITS_LINE = re.compile(r"^.*\d.*\d.*\d.*$", re.M)
+
+
+def drama_score(text: str) -> int:
+    """Насколько текст похож на пьесу: реплики «ИМЯ.» и служебные пометки."""
+    speaker_lines = len(SPEAKER_INLINE.findall(text))
+    marks = sum(text.count(m) for m in DRAMA_MARKERS)
+    short_lines = sum(1 for ln in text.split("\n") if 0 < len(ln) < 60)
+    lines = max(1, len(text.split("\n")))
+    ratio = short_lines / lines
+    score = 0
+    if speaker_lines > 40 and ratio > 0.55:
+        score += 2
+    if marks >= 2:
+        score += 2
+    if speaker_lines > 120:
+        score += 3
+    return score
+
+
+def strip_drama(text: str) -> str:
+    """Убираем реплики-заголовки, ремарки в скобках и строки-комментарии."""
+    text = STAGE.sub(" ", text)
+    text = SPEAKER_LINE.sub("", text)
+    text = SPEAKER_INLINE.sub("", text)
+    keep = []
+    for ln in text.split("\n"):
+        ln = ln.strip()
+        if not ln:
+            keep.append("")
+            continue
+        digits = sum(ch.isdigit() for ch in ln)
+        if digits and digits / len(ln) > 0.06:
+            continue
+        if re.search(r"\b(стр|изд|том|глава)\b\.", ln, re.I):
+            continue
+        keep.append(ln)
+    return BLANK.sub("\n\n", "\n".join(keep)).strip()
+
 
 def download(dest: str) -> str:
     tgz = os.path.join(dest, "lit.tar.gz")
@@ -77,12 +123,19 @@ def build(src: str, out: str) -> None:
     random.Random(7).shuffle(paths)
 
     chunks, total = [], 0
-    kept = dropped = 0
+    kept = dropped = plays = 0
     for p in paths:
         text = read_text(p)
         if text is None:
             continue
         text = clean(text)
+        if not good(text):
+            dropped += 1
+            continue
+        if drama_score(text) >= 2:            # пьеса — не учим по ней прозу
+            plays += 1
+            continue
+        text = strip_drama(text)
         if not good(text):
             dropped += 1
             continue
@@ -101,7 +154,7 @@ def build(src: str, out: str) -> None:
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w", encoding="utf-8") as f:
         f.write(corpus)
-    print(f"✓ книг в корпусе: {kept} (отброшено: {dropped})")
+    print(f"✓ книг в корпусе: {kept} (пьес отброшено: {plays}, прочего: {dropped})")
     print(f"✓ {out}: {len(corpus) / 1e6:.2f} млн символов, "
           f"{len(corpus.encode()) / 1e6:.2f} МБ")
 
